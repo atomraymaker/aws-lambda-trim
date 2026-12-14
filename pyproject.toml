@@ -22,6 +22,11 @@ classifiers = [
 ]
 dependencies = ["packaging>=23"]
 
+[project.urls]
+Homepage = "https://github.com/atomraymaker/aws-lambda-trim"
+Repository = "https://github.com/atomraymaker/aws-lambda-trim"
+Issues = "https://github.com/atomraymaker/aws-lambda-trim/issues"
+
 [project.optional-dependencies]
 dev = ["build>=1.2", "pytest>=8", "twine>=5"]
 
