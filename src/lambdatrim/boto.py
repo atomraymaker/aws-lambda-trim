@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 _FACTORIES = {"client", "resource", "create_client"}
+_MAX_STRING_CANDIDATES = 32
 
 
 def find_boto_services(
@@ -64,7 +65,8 @@ class _Symbols:
         self.import_module_names: set[str] = set()
         self.sessions: set[str] = set()
         self.unknown_callable_names: set[str] = set()
-        self.strings: dict[str, str] = {}
+        self.strings: dict[str, set[str]] = {}
+        self.ambiguous_strings: set[str] = set()
         self.boto_referenced = False
 
         for node in ast.walk(tree):
@@ -149,12 +151,22 @@ class _Symbols:
                     self.is_module(value) or self.is_session(value)
                 ):
                     self.unknown_callable_names.update(names)
-                constant = self.constant_string(value)
-                if constant is not None:
-                    for name in names:
-                        if self.strings.get(name) != constant:
-                            self.strings[name] = constant
-                            changed = True
+                constants, depends_on_ambiguous = self._string_candidates(value)
+                for name in names:
+                    if depends_on_ambiguous and name not in self.ambiguous_strings:
+                        self.ambiguous_strings.add(name)
+                        changed = True
+                    candidates = self.strings.setdefault(name, set())
+                    if name in self.ambiguous_strings:
+                        continue
+                    before = len(candidates)
+                    candidates.update(constants)
+                    if len(candidates) > _MAX_STRING_CANDIDATES:
+                        candidates.clear()
+                        self.ambiguous_strings.add(name)
+                        changed = True
+                    elif len(candidates) != before:
+                        changed = True
 
     def is_module(self, node: ast.AST | None) -> bool:
         node = _uncast(node)
@@ -207,29 +219,54 @@ class _Symbols:
         return None
 
     def constant_string(self, node: ast.AST | None) -> str | None:
+        values, depends_on_ambiguous = self._string_candidates(node)
+        if depends_on_ambiguous or len(values) != 1:
+            return None
+        return next(iter(values))
+
+    def _string_candidates(
+        self, node: ast.AST | None
+    ) -> tuple[set[str], bool]:
         node = _uncast(node)
         if isinstance(node, ast.Name):
-            return self.strings.get(node.id)
+            if node.id in self.ambiguous_strings:
+                return set(), True
+            return set(self.strings.get(node.id, set())), False
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
+            return {node.value}, False
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left = self.constant_string(node.left)
-            right = self.constant_string(node.right)
-            return left + right if left is not None and right is not None else None
+            left, left_ambiguous = self._string_candidates(node.left)
+            right, right_ambiguous = self._string_candidates(node.right)
+            if left_ambiguous or right_ambiguous:
+                return set(), True
+            values = {
+                left_value + right_value
+                for left_value in left
+                for right_value in right
+            }
+            if len(values) > _MAX_STRING_CANDIDATES:
+                return set(), True
+            return values, False
         if isinstance(node, ast.JoinedStr):
-            parts: list[str] = []
+            values = {""}
             for value in node.values:
                 if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    parts.append(value.value)
+                    part_values = {value.value}
                 elif isinstance(value, ast.FormattedValue):
-                    part = self.constant_string(value.value)
-                    if part is None:
-                        return None
-                    parts.append(part)
+                    part_values, ambiguous = self._string_candidates(value.value)
+                    if ambiguous:
+                        return set(), True
                 else:
-                    return None
-            return "".join(parts)
-        return None
+                    return set(), False
+                values = {
+                    prefix + part
+                    for prefix in values
+                    for part in part_values
+                }
+                if len(values) > _MAX_STRING_CANDIDATES:
+                    return set(), True
+            return values, False
+        return set(), False
 
 
 def _uncast(node: ast.AST | None) -> ast.AST | None:

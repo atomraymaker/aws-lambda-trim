@@ -44,6 +44,34 @@ aws.Session().resource("s3")
         self.assertEqual(services, set())
         self.assertTrue(dynamic)
 
+    def test_conflicting_string_assignments_terminate_and_keep_other_services(self):
+        services, uncertain = self.analyze(
+            """
+import boto3
+
+status = "ok"
+if boto3:
+    status = "failed"
+boto3.client("s3")
+"""
+        )
+        self.assertEqual(services, {"s3"})
+        self.assertFalse(uncertain)
+
+    def test_conflicting_string_used_as_service_is_uncertain(self):
+        services, uncertain = self.analyze(
+            """
+import boto3
+
+service_name = "s3"
+if condition:
+    service_name = "sqs"
+boto3.client(service_name=service_name)
+"""
+        )
+        self.assertEqual(services, set())
+        self.assertTrue(uncertain)
+
     def test_detects_imported_session_and_chained_session_calls(self):
         services, dynamic = self.analyze(
             """
