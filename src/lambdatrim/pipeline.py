@@ -24,6 +24,8 @@ class HandlerConfig:
     output: Path | None
     include_modules: set[str]
     include_files: list[str]
+    trim_boto_data: bool = False
+    include_boto_services: set[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,14 @@ def run_handler(
     with tempfile.TemporaryDirectory(prefix="lambda-trim-") as temporary:
         workspace = Path(temporary)
         runtime = workspace / "runtime"
-        copy_plan(plan, runtime, project_root, config.include_files)
+        copy_plan(
+            plan,
+            runtime,
+            project_root,
+            config.include_files,
+            trim_boto_data=config.trim_boto_data,
+            include_boto_services=config.include_boto_services,
+        )
 
         if test_enabled:
             test_tree = workspace / "test"

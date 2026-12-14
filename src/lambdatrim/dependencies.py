@@ -8,7 +8,9 @@ import sys
 from packaging.requirements import Requirement
 
 
-def copy_dependencies(roots: set[str], output: Path) -> None:
+def copy_dependencies(
+    roots: set[str], output: Path, boto_services: set[str] | None = None
+) -> None:
     """Copy the installed distributions that provide roots and their requirements."""
     package_map = metadata.packages_distributions()
     distributions: set[str] = set()
@@ -72,6 +74,23 @@ def copy_dependencies(roots: set[str], output: Path) -> None:
                 distributions.add(
                     dependency.metadata["Name"].lower().replace("_", "-")
                 )
+    if boto_services is not None:
+        _trim_boto_data(output, boto_services)
+
+
+def _trim_boto_data(output: Path, services: set[str]) -> None:
+    """Remove service-specific botocore and boto3 models not selected."""
+    for package in ("botocore", "boto3"):
+        data_root = output / package / "data"
+        if not data_root.is_dir():
+            continue
+        for service_dir in data_root.iterdir():
+            if (
+                service_dir.is_dir()
+                and not service_dir.name.startswith("_")
+                and service_dir.name.lower() not in services
+            ):
+                shutil.rmtree(service_dir)
 
 
 def _copy_distribution_files(dist: metadata.Distribution, output: Path) -> None:

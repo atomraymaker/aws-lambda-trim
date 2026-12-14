@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import shutil
 
+from lambdatrim.boto import find_boto_services
 from lambdatrim.dependencies import copy_dependencies
 from lambdatrim.graph import (
     FirstPartyAnalysisCache,
@@ -19,6 +20,8 @@ class HandlerPlan:
     source_root: Path
     files: set[Path]
     dependency_roots: set[str]
+    boto_services: set[str]
+    boto_dynamic: bool
 
 
 def analyze_handler(
@@ -54,7 +57,8 @@ def analyze_handler(
     for included in include_modules or set():
         if resolve_module_to_file(included, source_root) is None:
             dependency_roots.add(included.split(".", 1)[0])
-    return HandlerPlan(source_root, files, dependency_roots)
+    boto_services, boto_dynamic = find_boto_services(files)
+    return HandlerPlan(source_root, files, dependency_roots, boto_services, boto_dynamic)
 
 
 def copy_plan(
@@ -62,6 +66,8 @@ def copy_plan(
     output: Path,
     project_root: Path,
     include_files: list[str] | None = None,
+    trim_boto_data: bool = False,
+    include_boto_services: set[str] | None = None,
 ) -> Path:
     """Copy planned project files, manual files, and installed dependencies."""
     output = output.resolve()
@@ -105,7 +111,21 @@ def copy_plan(
             )
             _copy_file(source, output / relative)
 
-    copy_dependencies(plan.dependency_roots, output)
+    boto_services: set[str] | None = None
+    if trim_boto_data:
+        boto_services = plan.boto_services | (include_boto_services or set())
+        if plan.boto_dynamic:
+            raise ValueError(
+                "Cannot trim boto3 data: a boto3 client/resource service name is "
+                "not a string literal. Disable trim_boto_data or make the service "
+                "name static."
+            )
+        if not boto_services and plan.dependency_roots.intersection({"boto3", "botocore"}):
+            raise ValueError(
+                "Cannot trim boto3 data: no literal service usage was detected. "
+                "Set include_boto_services or disable trim_boto_data."
+            )
+    copy_dependencies(plan.dependency_roots, output, boto_services)
     return output
 
 

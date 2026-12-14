@@ -97,11 +97,20 @@ handler = "src/handlers/reports.py"
 output = "build/reports"
 include_modules = ["app.reports.csv_plugins"]
 include_files = ["assets/report-templates/**", "config/report_defaults.json"]
+trim_boto_data = true
+# Include services selected dynamically or outside reachable source.
+include_boto_services = ["s3", "dynamodb"]
 ```
 
 Module includes can name local modules or installed dependencies. File includes
 are project-relative paths or glob patterns. A missing module or file match
 fails the build.
+
+`trim_boto_data` is opt-in. It keeps models detected from literal boto3
+`client()` and `resource()` calls in reachable Python files, plus services in
+`include_boto_services`. Computed service names or undetected usage fail safely.
+The option removes unused service-model directories from `botocore/data` and
+`boto3/data`. It keeps shared endpoint and retry data.
 
 ## Development
 
@@ -120,7 +129,12 @@ The trimmer follows regular and relative Python imports, plus literal
 third-party distributions and their required distribution dependencies from
 the active environment.
 
+With `trim_boto_data`, only detected and explicitly included boto service
+models are retained.
+
 Computed runtime imports cannot be inferred. Use `include_modules` for those.
+Computed boto service names cannot be inferred. Keep trimming disabled or use
+literal service names.
 Build and test in an environment that matches the Lambda runtime and
 architecture. Zip bytes may differ across Python/zlib versions, so use the same
 toolchain in CI and deployment builds.

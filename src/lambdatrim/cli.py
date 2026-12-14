@@ -51,6 +51,16 @@ def _load_config(path: Path) -> ProjectConfig:
                 include_files=_string_list(
                     item.get("include_files", []), "include_files", index
                 ),
+                trim_boto_data=_boolean(
+                    item.get("trim_boto_data", False), "trim_boto_data", index
+                ),
+                include_boto_services=set(
+                    _string_list(
+                        item.get("include_boto_services", []),
+                        "include_boto_services",
+                        index,
+                    )
+                ),
             )
         )
 
@@ -60,6 +70,12 @@ def _load_config(path: Path) -> ProjectConfig:
         if not test_command:
             raise ValueError("test_command cannot be empty.")
     return ProjectConfig(handlers, test_command)
+
+
+def _boolean(value: object, key: str, handler_index: int) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"handlers[{handler_index}].{key} must be a boolean.")
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -138,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 include_modules=item.include_modules,
                 include_files=item.include_files,
+                trim_boto_data=item.trim_boto_data,
+                include_boto_services=item.include_boto_services,
             )
             for item in config.handlers
         ]
