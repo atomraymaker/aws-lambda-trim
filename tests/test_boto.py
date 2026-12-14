@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from lambdatrim.boto import find_boto_services
 from lambdatrim.dependencies import _trim_boto_data
-from lambdatrim.trim import HandlerPlan, copy_plan
+from lambdatrim.trim import HandlerPlan, analyze_handler, copy_plan
 
 
 class BotoUsageTests(unittest.TestCase):
@@ -204,6 +204,49 @@ boto3.session.Session().client(service_name=service_from_config())
         )
         self.assertEqual(services, {"sqs"})
         self.assertTrue(uncertain)
+
+    def test_dispatch_in_reachable_non_boto_files_does_not_block_trim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            handler = root / "app.py"
+            handler.write_text(
+                'import boto3, routes, schedule\nboto3.client("sqs")\n'
+                'boto3.session.Session().client(service_name="secretsmanager")\n'
+            )
+            (root / "routes.py").write_text(
+                "handler = API_ROUTES.get(endpoint, {}).get(method)\n"
+                "if handler: handler(body=body, query_params=params)\n"
+            )
+            (root / "schedule.py").write_text(
+                '"""Pure scheduling, no boto3."""\n'
+                'resolver = {DAILY: daily, WEEKLY: weekly}.get(rule.get("freq"))\n'
+                "if resolver: resolver(schedule, local_now, local_zone)\n"
+            )
+            plan = analyze_handler(handler, root)
+            self.assertEqual(plan.files, set(root.glob("*.py")))
+            self.assertEqual(plan.boto_services, {"sqs", "secretsmanager"})
+            self.assertFalse(plan.boto_dynamic)
+
+    def test_explicit_factory_on_injected_session_still_blocks_trim(self):
+        for method in ("client", "resource", "create_client"):
+            with self.subTest(method=method):
+                self.assertEqual(
+                    self.analyze(f"session.{method}(name)", boto_available=True),
+                    (set(), True),
+                )
+
+    def test_local_boto_references_keep_generic_factory_guard(self):
+        for source in (
+            "import botocore.session as sessions",
+            "from botocore.session import get_session",
+            "import boto3.session as sessions",
+            'from importlib import import_module as load\naws = load("boto3")',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(
+                    self.analyze(source + '\nmake = lookup()\nmake("s3")'),
+                    (set(), True),
+                )
 
     def test_unresolved_client_alias_blocks_trim_when_boto_is_a_dependency(self):
         services, uncertain = self.analyze(

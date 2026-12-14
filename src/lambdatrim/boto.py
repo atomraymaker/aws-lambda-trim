@@ -30,17 +30,15 @@ def find_boto_services(
                 uncertain = True
                 continue
             if factory is None:
-                # Once boto is present in a file, an unqualified/dynamic factory
-                # may be an alias we cannot resolve. Do not silently trim it.
+                # A session may come from another module. Generic dispatch,
+                # however, is only suspect in files that reference boto.
                 if (
                     (symbols.boto_referenced or boto_available)
-                    and (
-                        _looks_like_factory(node.func)
-                        or (
-                            isinstance(node.func, ast.Name)
-                            and node.func.id in symbols.unknown_callable_names
-                        )
-                    )
+                    and _looks_like_factory(node.func)
+                ) or (
+                    symbols.boto_referenced
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in symbols.unknown_callable_names
                 ):
                     uncertain = True
                 continue
@@ -73,15 +71,15 @@ class _Symbols:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     bound = alias.asname or alias.name.split(".", 1)[0]
+                    if alias.name.partition(".")[0] in {"boto3", "botocore"}:
+                        self.boto_referenced = True
                     if alias.name == "boto3":
                         self.modules.add(bound)
-                        self.boto_referenced = True
                     elif alias.name == "boto3.session":
                         if alias.asname:
                             self.session_modules.add(alias.asname)
                         else:
                             self.modules.add("boto3")
-                            self.boto_referenced = True
                     elif alias.name == "botocore":
                         self.botocore_modules.add(bound)
                     elif alias.name == "botocore.session":
@@ -92,8 +90,11 @@ class _Symbols:
                     elif alias.name in {"importlib", "importlib.util"}:
                         self.importlib_modules.add(bound)
             elif isinstance(node, ast.ImportFrom):
-                if node.module in {"boto3", "boto3.session"}:
+                if not node.level and (node.module or "").partition(".")[0] in {
+                    "boto3", "botocore"
+                }:
                     self.boto_referenced = True
+                if node.module in {"boto3", "boto3.session"}:
                     for alias in node.names:
                         name = alias.asname or alias.name
                         if alias.name in _FACTORIES and node.module == "boto3":
