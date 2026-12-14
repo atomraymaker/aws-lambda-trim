@@ -7,14 +7,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from lambdatrim.boto import find_boto_services
 from lambdatrim.dependencies import _trim_boto_data
+from lambdatrim.trim import HandlerPlan, copy_plan
 
 
 class BotoUsageTests(unittest.TestCase):
-    def analyze(self, source: str) -> tuple[set[str], bool]:
+    def analyze(
+        self, source: str, *, boto_available: bool = False
+    ) -> tuple[set[str], bool]:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "handler.py"
             path.write_text(source, encoding="utf-8")
-            return find_boto_services({path})
+            return find_boto_services({path}, boto_available=boto_available)
 
     def test_detects_client_resource_session_aliases_and_keyword_service(self):
         services, dynamic = self.analyze(
@@ -53,6 +56,180 @@ OtherSession().resource("s3")
         )
         self.assertEqual(services, {"cloudwatch", "s3"})
         self.assertFalse(dynamic)
+
+    def test_detects_keyword_session_service_and_boto3_session_module(self):
+        services, uncertain = self.analyze(
+            """
+import boto3
+
+boto3.session.Session().client(service_name="secretsmanager")
+session = boto3.session.Session()
+session.resource(service="dynamodb")
+"""
+        )
+        self.assertEqual(services, {"secretsmanager", "dynamodb"})
+        self.assertFalse(uncertain)
+
+    def test_detects_mixed_sqs_and_secrets_manager_usage(self):
+        services, uncertain = self.analyze(
+            """
+import boto3
+
+sqs = boto3.client("sqs")
+secrets = boto3.session.Session().client(
+    service_name="secretsmanager"
+)
+"""
+        )
+        self.assertEqual(services, {"sqs", "secretsmanager"})
+        self.assertFalse(uncertain)
+
+    def test_detects_import_module_alias_and_cast_wrapped_boto_module(self):
+        services, uncertain = self.analyze(
+            """
+from importlib import import_module as load
+from typing import Any, cast
+
+aws = cast(Any, load("boto3"))
+aws.client("s3")
+"""
+        )
+        self.assertEqual(services, {"s3"})
+        self.assertFalse(uncertain)
+
+    def test_detects_importlib_module_alias_and_constant_service_variables(self):
+        services, uncertain = self.analyze(
+            """
+import importlib as il
+from typing import cast, Any
+
+aws = cast(Any, il.import_module("boto3"))
+SERVICE_PREFIX = "se"
+SERVICE_NAME = SERVICE_PREFIX + "cretsmanager"
+aws.client(service_name=SERVICE_NAME)
+"""
+        )
+        self.assertEqual(services, {"secretsmanager"})
+        self.assertFalse(uncertain)
+
+    def test_detects_boto_module_alias_and_factory_variable(self):
+        services, uncertain = self.analyze(
+            """
+import boto3 as aws
+
+module = aws
+client_factory = module.client
+client_factory(service_name="firehose")
+"""
+        )
+        self.assertEqual(services, {"firehose"})
+        self.assertFalse(uncertain)
+
+    def test_detects_literal_dunder_import(self):
+        services, uncertain = self.analyze(
+            """
+from typing import cast, Any
+
+aws = cast(Any, __import__("boto3"))
+aws.resource("s3")
+"""
+        )
+        self.assertEqual(services, {"s3"})
+        self.assertFalse(uncertain)
+
+    def test_detects_getattr_client_and_resource_calls(self):
+        services, uncertain = self.analyze(
+            """
+import boto3 as aws
+
+getattr(aws, "client")("sqs")
+getattr(aws, "resource")("dynamodb")
+"""
+        )
+        self.assertEqual(services, {"sqs", "dynamodb"})
+        self.assertFalse(uncertain)
+
+    def test_detects_botocore_low_level_session_client_factories(self):
+        services, uncertain = self.analyze(
+            """
+import botocore.session
+import botocore.session as botocore_session
+from botocore.session import get_session as make_session
+
+botocore.session.get_session().create_client("s3")
+botocore_session.get_session().create_client("lambda")
+session = make_session()
+session.create_client(service_name="events")
+"""
+        )
+        self.assertEqual(services, {"s3", "lambda", "events"})
+        self.assertFalse(uncertain)
+
+    def test_unknown_call_blocks_trim_even_when_other_service_was_found(self):
+        services, uncertain = self.analyze(
+            """
+import boto3
+
+boto3.client("sqs")
+boto3.session.Session().client(service_name=service_from_config())
+"""
+        )
+        self.assertEqual(services, {"sqs"})
+        self.assertTrue(uncertain)
+
+    def test_unresolved_client_alias_blocks_trim_when_boto_is_a_dependency(self):
+        services, uncertain = self.analyze(
+            """
+import boto3
+
+boto3.client("sqs")
+factory = load_factory()
+factory("secretsmanager")
+""",
+            boto_available=True,
+        )
+        self.assertEqual(services, {"sqs"})
+        self.assertTrue(uncertain)
+
+    def test_unknown_client_method_blocks_trim_when_boto_is_available(self):
+        services, uncertain = self.analyze(
+            """
+import boto3
+
+boto3.client("sqs")
+provider.client(get_service())
+""",
+            boto_available=True,
+        )
+        self.assertEqual(services, {"sqs"})
+        self.assertTrue(uncertain)
+
+    def test_dynamic_getattr_factory_is_uncertain(self):
+        services, uncertain = self.analyze(
+            """
+import boto3
+
+boto3.client("sqs")
+getattr(boto3, factory_name)("secretsmanager")
+"""
+        )
+        self.assertEqual(services, {"sqs"})
+        self.assertTrue(uncertain)
+
+    def test_trim_refuses_partial_service_results_if_any_call_is_unknown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_root = root / "src"
+            output = root / "output"
+            plan = HandlerPlan(
+                source_root=source_root,
+                files=set(),
+                dependency_roots={"boto3"},
+                boto_services={"sqs"},
+                boto_dynamic=True,
+            )
+            with self.assertRaisesRegex(ValueError, "could not be resolved"):
+                copy_plan(plan, output, root, trim_boto_data=True)
 
     def test_trims_only_service_model_directories(self):
         with tempfile.TemporaryDirectory() as directory:

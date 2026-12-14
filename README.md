@@ -106,11 +106,14 @@ Module includes can name local modules or installed dependencies. File includes
 are project-relative paths or glob patterns. A missing module or file match
 fails the build.
 
-`trim_boto_data` is opt-in. It keeps models detected from literal boto3
-`client()` and `resource()` calls in reachable Python files, plus services in
-`include_boto_services`. Computed service names or undetected usage fail safely.
-The option removes unused service-model directories from `botocore/data` and
-`boto3/data`. It keeps shared endpoint and retry data.
+`trim_boto_data` is opt-in. It detects common boto3 and botocore client/resource
+factories in reachable Python files, including imported aliases, `Session`
+objects, literal `import_module()` calls, and `typing.cast()` wrappers. It
+resolves literal service names and simple constant strings, plus services in
+`include_boto_services`. If a factory or service cannot be resolved safely, the
+build fails rather than dropping a possibly used service. The option removes
+unused service-model directories from `botocore/data` and `boto3/data`. It keeps
+shared endpoint and retry data.
 
 ## Development
 
@@ -133,8 +136,9 @@ With `trim_boto_data`, only detected and explicitly included boto service
 models are retained.
 
 Computed runtime imports cannot be inferred. Use `include_modules` for those.
-Computed boto service names cannot be inferred. Keep trimming disabled or use
-literal service names.
+Arbitrary runtime imports, computed service names, and custom wrappers cannot
+always be inferred. If the scanner reports uncertain boto usage, keep trimming
+disabled or make the service usage statically identifiable.
 Build and test in an environment that matches the Lambda runtime and
 architecture. Zip bytes may differ across Python/zlib versions, so use the same
 toolchain in CI and deployment builds.

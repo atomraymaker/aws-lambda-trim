@@ -57,7 +57,10 @@ def analyze_handler(
     for included in include_modules or set():
         if resolve_module_to_file(included, source_root) is None:
             dependency_roots.add(included.split(".", 1)[0])
-    boto_services, boto_dynamic = find_boto_services(files)
+    boto_services, boto_dynamic = find_boto_services(
+        files,
+        boto_available=bool(dependency_roots.intersection({"boto3", "botocore"})),
+    )
     return HandlerPlan(source_root, files, dependency_roots, boto_services, boto_dynamic)
 
 
@@ -116,11 +119,14 @@ def copy_plan(
         boto_services = plan.boto_services | (include_boto_services or set())
         if plan.boto_dynamic:
             raise ValueError(
-                "Cannot trim boto3 data: a boto3 client/resource service name is "
-                "not a string literal. Disable trim_boto_data or make the service "
-                "name static."
+                "Cannot trim boto3 data safely: a boto client/resource factory or "
+                "service name could not be resolved. Disable trim_boto_data or "
+                "make every service usage statically identifiable."
             )
-        if not boto_services and plan.dependency_roots.intersection({"boto3", "botocore"}):
+        if (
+            not boto_services
+            and plan.dependency_roots.intersection({"boto3", "botocore"})
+        ):
             raise ValueError(
                 "Cannot trim boto3 data: no literal service usage was detected. "
                 "Set include_boto_services or disable trim_boto_data."
